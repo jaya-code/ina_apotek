@@ -1,0 +1,552 @@
+@extends('layouts.app')
+
+@section('title', 'Input Faktur Pembelian PBF')
+@section('page_header', 'Input Faktur Pembelian dari PBF (Supplier)')
+
+@section('breadcrumb')
+    <li class="breadcrumb-item"><a href="{{ route('purchases.index') }}">Faktur Pembelian</a></li>
+    <li class="breadcrumb-item active">Input Faktur Baru</li>
+@endsection
+
+@push('styles')
+    <style>
+        .table-items th {
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            background-color: #0f172a;
+            color: #f8fafc;
+            vertical-align: middle;
+        }
+
+        .table-items td {
+            vertical-align: middle;
+            padding: 6px;
+        }
+
+        .calculated-field {
+            background-color: #f1f5f9;
+            font-weight: bold;
+        }
+
+        .item-row:hover {
+            background-color: #f8fafc;
+        }
+    </style>
+@endpush
+
+@section('content')
+    <form action="{{ route('purchases.store') }}" method="POST" id="purchaseInvoiceForm">
+        @csrf
+
+        <!-- Header Faktur Box -->
+        <div class="card card-outline card-success shadow-sm mb-3">
+            <div class="card-header bg-light">
+                <h3 class="card-title font-weight-bold text-dark">
+                    <i class="fas fa-file-invoice text-success mr-1"></i> Informasi Header Faktur
+                </h3>
+            </div>
+            <div class="card-body">
+                <div class="row">
+                    <!-- Nomor Faktur -->
+                    <div class="col-md-3 form-group">
+                        <label for="invoice_number" class="font-weight-bold">Nomor Faktur PBF <span
+                                class="text-danger">*</span></label>
+                        <input type="text" name="invoice_number" id="invoice_number"
+                            class="form-control @error('invoice_number') is-invalid @enderror"
+                            value="{{ old('invoice_number') }}" placeholder="Contoh: INV-KF-2026/08/001" required>
+                        @error('invoice_number') <span class="invalid-feedback">{{ $message }}</span> @enderror
+                    </div>
+
+                    <!-- PBF Distributor -->
+                    <div class="col-md-3 form-group">
+                        <label for="pbf_id" class="font-weight-bold">Distributor PBF <span
+                                class="text-danger">*</span></label>
+                        <select name="pbf_id" id="pbf_id" class="form-control select2" required
+                            onchange="handlePbfChange()">
+                            <option value="">-- Pilih PBF Supplier --</option>
+                            @foreach($pbfs as $pbf)
+                                <option value="{{ $pbf->id }}" data-term="{{ $pbf->payment_term_days }}" {{ old('pbf_id') == $pbf->id ? 'selected' : '' }}>
+                                    {{ $pbf->name }} ({{ $pbf->termin_label }})
+                                </option>
+                            @endforeach
+                        </select>
+                    </div>
+
+                    <!-- Jenis Faktur (Reguler vs Konsinyasi) -->
+                    <div class="col-md-2 form-group">
+                        <label for="is_consignment" class="font-weight-bold">Jenis Faktur <span
+                                class="text-danger">*</span></label>
+                        <select name="is_consignment" id="is_consignment" class="form-control font-weight-bold"
+                            onchange="handleJenisFakturChange()">
+                            <option value="0" {{ old('is_consignment') === '0' ? 'selected' : '' }}>Reguler (Beli Putus)
+                            </option>
+                            <option value="1" {{ old('is_consignment') === '1' ? 'selected' : '' }} class="text-info">
+                                Konsinyasi (Titipan PBF)</option>
+                        </select>
+                    </div>
+
+                    <!-- Tanggal Faktur -->
+                    <div class="col-md-2 form-group">
+                        <label for="invoice_date" class="font-weight-bold">Tanggal Faktur <span
+                                class="text-danger">*</span></label>
+                        <input type="date" name="invoice_date" id="invoice_date" class="form-control"
+                            value="{{ old('invoice_date', date('Y-m-d')) }}" required onchange="handlePbfChange()">
+                    </div>
+
+                    <!-- Jatuh Tempo -->
+                    <div class="col-md-2 form-group">
+                        <label for="due_date" class="font-weight-bold">Jatuh Tempo <span
+                                class="text-danger">*</span></label>
+                        <input type="date" name="due_date" id="due_date" class="form-control"
+                            value="{{ old('due_date', date('Y-m-d')) }}" required>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <!-- Status Pembayaran -->
+                    <div class="col-md-3 form-group">
+                        <label for="payment_status" class="font-weight-bold">Status Bayar Pembelian <span
+                                class="text-danger">*</span></label>
+                        <select name="payment_status" id="payment_status" class="form-control">
+                            <option value="unpaid" {{ old('payment_status') === 'unpaid' ? 'selected' : '' }}>Belum Lunas
+                                (Kredit)</option>
+                            <option value="paid" {{ old('payment_status') === 'paid' ? 'selected' : '' }}>Lunas
+                                (Tunai/Transfer)</option>
+                        </select>
+                    </div>
+
+                    <div class="col-md-9 form-group">
+                        <label for="notes" class="text-sm font-weight-bold text-muted">Catatan Tambahan Faktur</label>
+                        <input type="text" name="notes" id="notes" class="form-control form-control-sm"
+                            placeholder="Catatan faktur, nomor PO, dll..." value="{{ old('notes') }}">
+                    </div>
+                </div>
+
+                <!-- Info Alert untuk Faktur Konsinyasi -->
+                <div id="consignmentAlert" class="alert alert-info border-info mb-0 d-none" role="alert">
+                    <i class="fas fa-handshake mr-1"></i>
+                    <strong>Faktur Konsinyasi (Titipan PBF):</strong> Obat yang dimasukkan dari faktur ini akan ditandai
+                    sebagai produk titipan dari PBF terpilih. Tagihan pembayaran akan dihitung otomatis di <strong>Laporan
+                        Tagihan Konsinyasi</strong> saat obat terjual di kasir.
+                </div>
+            </div>
+        </div>
+
+        <!-- Detail Barang Faktur Table -->
+        <div class="card card-outline card-primary shadow-sm mb-3">
+            <div class="card-header bg-light d-flex justify-content-between align-items-center">
+                <h3 class="card-title font-weight-bold text-dark mb-0">
+                    <i class="fas fa-boxes text-primary mr-1"></i> Rincian Barang Faktur (Auto HPP, Margin & Harga Jual)
+                </h3>
+                <button type="button" class="btn btn-sm btn-emerald" onclick="addRow()">
+                    <i class="fas fa-plus mr-1"></i> Tambah Baris Obat
+                </button>
+            </div>
+            <div class="card-body table-responsive p-0">
+                <table class="table table-bordered table-items mb-0" id="itemsTable">
+                    <thead>
+                        <tr>
+                            <th style="width: 18%;">Obat / Produk</th>
+                            <th style="width: 9%;">No. Batch</th>
+                            <th style="width: 9%;">Exp Date</th>
+                            <th style="width: 11%;">Satuan Beli</th>
+                            <th style="width: 7%;">Qty Beli</th>
+                            <th style="width: 9%;">Harga Beli (Rp)</th>
+                            <th style="width: 5%;">Diskon %</th>
+                            <th style="width: 5%;">PPN %</th>
+                            <th style="width: 8%;" class="bg-dark text-warning">HPP Faktur</th>
+                            <th style="width: 5%;" class="bg-dark text-success">Margin %</th>
+                            <th style="width: 8%;" class="bg-dark text-success">Harga Jual</th>
+                            <th style="width: 9%;">Subtotal (Rp)</th>
+                            <th style="width: 2%;" class="text-center"><i class="fas fa-trash"></i></th>
+                        </tr>
+                    </thead>
+                    <tbody id="itemsBody">
+                        <!-- Dynamic Rows will be inserted here -->
+                    </tbody>
+                </table>
+            </div>
+            <div class="card-footer bg-white text-left py-2">
+                <button type="button" class="btn btn-outline-success btn-sm" onclick="addRow()">
+                    <i class="fas fa-plus-circle mr-1"></i> Tambah Baris Barang Lagi
+                </button>
+            </div>
+        </div>
+
+        <!-- Grand Total & Summary Box -->
+        <div class="row">
+            <div class="col-lg-6">
+                <div class="card bg-light border shadow-sm">
+                    <div class="card-body">
+                        <h6 class="font-weight-bold text-dark mb-2"><i class="fas fa-info-circle text-info mr-1"></i>
+                            Keterangan Alur Perhitungan Otomatis:</h6>
+                        <ul class="text-xs text-muted mb-0 pl-3">
+                            <li><b>HPP (Harga Pokok Pembelian)</b> = <code>(Harga Beli - Diskon) + PPN</code></li>
+                            <li><b>Margin Keuntungan</b> = Nilai persentase margin yang dapat diedit bebas per baris obat.
+                                Default diambil dari Master Obat &rarr; Kategori &rarr; Apotek ({{ $defaultMargin }}%).</li>
+                            <li><b>Harga Jual Otomatis</b> = <code>HPP &times; (1 + Margin / 100)</code></li>
+                            <li>Saat faktur disimpan, <b>stok batch bertambah</b> dan <b>harga jual produk di master obat
+                                    otomatis diperbarui</b>.</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-lg-6">
+                <div class="card card-outline card-success shadow-sm">
+                    <div class="card-body">
+                        <div class="d-flex justify-content-between mb-2">
+                            <span class="font-weight-bold">Subtotal Barang:</span>
+                            <span class="font-weight-bold" id="labelSubtotal">Rp 0</span>
+                        </div>
+
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <span class="text-muted">Potongan / Diskon Faktur (Rp):</span>
+                            <input type="number" step="0.01" min="0" name="discount_amount" id="invoice_discount"
+                                class="form-control form-control-sm text-right font-weight-bold" style="width: 150px;"
+                                value="0" oninput="calculateGrandTotal()">
+                        </div>
+
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <span class="text-muted">PPN Faktur Keseluruhan (%):</span>
+                            <div class="input-group input-group-sm" style="width: 150px;">
+                                <input type="number" step="0.01" min="0" max="100" name="tax_percent"
+                                    id="invoice_tax_percent" class="form-control text-right"
+                                    value="{{ $defaultTaxPercent }}" oninput="calculateGrandTotal()">
+                                <div class="input-group-append"><span class="input-group-text">%</span></div>
+                            </div>
+                        </div>
+
+                        <hr>
+
+                        <div class="d-flex justify-content-between align-items-center">
+                            <h4 class="font-weight-bold text-dark mb-0">Total Faktur:</h4>
+                            <h3 class="font-weight-bold text-success mb-0" id="labelGrandTotal">Rp 0</h3>
+                        </div>
+                    </div>
+                    <div class="card-footer bg-light d-flex justify-content-between">
+                        <a href="{{ route('purchases.index') }}" class="btn btn-secondary">
+                            <i class="fas fa-arrow-left mr-1"></i> Batal
+                        </a>
+                        <button type="submit" class="btn btn-emerald btn-lg px-4 font-weight-bold">
+                            <i class="fas fa-save mr-1"></i> Simpan Faktur & Update Stok
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </form>
+@endsection
+
+@push('scripts')
+    <script>
+        // Products dataset for client-side instant calculation
+        const productsList = {!! json_encode($products->map(function ($p) {
+        return [
+            'id' => $p->id,
+            'name' => $p->name,
+            'code' => $p->code,
+            'unit_id' => $p->unit_id,
+            'unit_name' => $p->unit?->name ?? 'Satuan',
+            'base_unit_short' => $p->unit?->short_name ?? $p->unit?->name ?? 'Pcs',
+            'available_units' => $p->available_units,
+            'effective_margin' => (float) $p->effective_margin,
+            'last_purchase_price' => (float) $p->last_purchase_price,
+            'last_hpp' => (float) $p->last_hpp,
+            'selling_price' => (float) $p->selling_price,
+        ];
+    })) !!};
+
+        let rowIndex = 0;
+        const priceRoundingStep = {{ $sellingPriceRounding ?? 500 }};
+
+        function applyPriceRounding(price, step = priceRoundingStep) {
+            if (!step || step <= 1) return Math.round(price);
+            return Math.ceil(price / step) * step;
+        }
+
+        function handleJenisFakturChange() {
+            const val = $('#is_consignment').val();
+            if (val === '1') {
+                $('#consignmentAlert').removeClass('d-none');
+            } else {
+                $('#consignmentAlert').addClass('d-none');
+            }
+        }
+
+        function handlePbfChange() {
+            const selected = $('#pbf_id').find(':selected');
+            const termDays = parseInt(selected.data('term')) || 0;
+            const invDateStr = $('#invoice_date').val();
+
+            if (invDateStr) {
+                const invDate = new Date(invDateStr);
+                invDate.setDate(invDate.getDate() + termDays);
+                const yyyy = invDate.getFullYear();
+                const mm = String(invDate.getMonth() + 1).padStart(2, '0');
+                const dd = String(invDate.getDate()).padStart(2, '0');
+                $('#due_date').val(`${yyyy}-${mm}-${dd}`);
+            }
+        }
+
+        function addRow(prefillData = null) {
+            const idx = rowIndex++;
+            const rowHtml = `
+                        <tr class="item-row" id="row_${idx}">
+                            <td>
+                                <select name="items[${idx}][product_id]" class="form-control form-control-sm select2 product-select" id="prod_${idx}" required onchange="onProductSelect(${idx})">
+                                    <option value="">-- Pilih Obat --</option>
+                                    ${productsList.map(p => `<option value="${p.id}" data-idx="${idx}">${p.name} (${p.code})</option>`).join('')}
+                                </select>
+                            </td>
+                            <td>
+                                <input type="text" name="items[${idx}][batch_no]" class="form-control form-control-sm font-weight-bold" placeholder="No. Batch" required value="${prefillData ? prefillData.batch_no : 'BATCH-' + Math.floor(100000 + Math.random() * 900000)}">
+                            </td>
+                            <td>
+                                <input type="date" name="items[${idx}][expired_date]" class="form-control form-control-sm" required value="${getDefaultExpDate()}">
+                            </td>
+                            <td>
+                                <select name="items[${idx}][unit_id]" class="form-control form-control-sm font-weight-bold" id="unit_${idx}" onchange="onUnitChange(${idx})">
+                                    <option value="">-- Satuan --</option>
+                                </select>
+                                <input type="hidden" name="items[${idx}][conversion_factor]" id="factor_${idx}" value="1">
+                                <small class="text-teal font-weight-bold d-block mt-1" id="konversi_hint_${idx}"></small>
+                            </td>
+                            <td>
+                                <input type="number" min="1" name="items[${idx}][qty]" id="qty_${idx}" class="form-control form-control-sm text-center font-weight-bold" value="1" required oninput="calculateRow(${idx})">
+                            </td>
+                            <td>
+                                <input type="number" step="0.01" min="0" name="items[${idx}][purchase_price]" id="price_${idx}" class="form-control form-control-sm text-right" placeholder="0" required oninput="calculateRow(${idx})">
+                                <small class="text-muted d-block mt-1" id="price_hint_${idx}"></small>
+                            </td>
+                            <td>
+                                <input type="number" step="0.01" min="0" max="100" name="items[${idx}][discount_percent]" id="disc_${idx}" class="form-control form-control-sm text-center" value="0" oninput="calculateRow(${idx})">
+                                <input type="hidden" name="items[${idx}][discount_amount]" id="disc_amt_${idx}" value="0">
+                            </td>
+                            <td>
+                                <input type="number" step="0.01" min="0" max="100" name="items[${idx}][tax_percent]" id="tax_${idx}" class="form-control form-control-sm text-center" value="0" oninput="calculateRow(${idx})">
+                                <input type="hidden" name="items[${idx}][tax_amount]" id="tax_amt_${idx}" value="0">
+                            </td>
+                            <td>
+                                <input type="text" id="hpp_display_${idx}" class="form-control form-control-sm text-right calculated-field text-secondary" readonly value="Rp 0">
+                                <input type="hidden" name="items[${idx}][hpp]" id="hpp_${idx}" value="0">
+                                <small class="text-muted d-block mt-1" id="hpp_base_hint_${idx}"></small>
+                            </td>
+                            <td>
+                                <input type="number" step="0.01" min="0" max="1000" name="items[${idx}][margin_percent]" id="margin_${idx}" class="form-control form-control-sm text-center font-weight-bold text-success" value="20" required oninput="calculateRow(${idx})">
+                            </td>
+                            <td>
+                                <input type="text" id="sell_display_${idx}" class="form-control form-control-sm text-right calculated-field text-success" readonly value="Rp 0">
+                                <input type="hidden" name="items[${idx}][selling_price]" id="sell_${idx}" value="0">
+                            </td>
+                            <td>
+                                <input type="text" id="subtotal_display_${idx}" class="form-control form-control-sm text-right font-weight-bold" readonly value="Rp 0">
+                                <input type="hidden" name="items[${idx}][subtotal]" id="subtotal_${idx}" value="0">
+                            </td>
+                            <td class="text-center">
+                                <button type="button" class="btn btn-sm btn-outline-danger" onclick="removeRow(${idx})">
+                                    <i class="fas fa-trash-alt"></i>
+                                </button>
+                            </td>
+                        </tr>
+                    `;
+
+            $('#itemsBody').append(rowHtml);
+
+            $(`#prod_${idx}`).select2({
+                theme: 'bootstrap4',
+                width: '100%'
+            });
+        }
+
+        function removeRow(idx) {
+            if ($('#itemsBody tr').length > 1) {
+                $(`#row_${idx}`).remove();
+                calculateGrandTotal();
+            } else {
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Minimal 1 Item',
+                    text: 'Faktur pembelian harus memiliki minimal 1 item obat.',
+                });
+            }
+        }
+
+        function getDefaultExpDate() {
+            const d = new Date();
+            d.setFullYear(d.getFullYear() + 2); // Default 2 tahun ke depan
+            return d.toISOString().split('T')[0];
+        }
+
+        function onProductSelect(idx) {
+            const prodId = parseInt($(`#prod_${idx}`).val());
+            const prod = productsList.find(p => p.id === prodId);
+
+            if (prod) {
+                $(`#margin_${idx}`).val(prod.effective_margin);
+
+                // Populate available units dropdown
+                const unitSelect = $(`#unit_${idx}`);
+                unitSelect.empty();
+
+                if (prod.available_units && prod.available_units.length > 0) {
+                    // Urutkan dari satuan terbesar ke terkecil (Dus/Box -> Strip -> Tablet/Satuan Terkecil)
+                    const sortedUnits = [...prod.available_units].sort((a, b) => b.conversion_factor - a.conversion_factor);
+
+                    sortedUnits.forEach(u => {
+                        let optText = u.conversion_factor > 1 
+                            ? `${u.name} (isi ${u.conversion_factor} ${prod.base_unit_short})` 
+                            : `${u.name} (Satuan Terkecil)`;
+                        if (prod.last_purchase_price > 0) {
+                            const uPrice = roundNumber(prod.last_purchase_price * u.conversion_factor);
+                            optText += ` - Ref Beli: ${formatRupiah(uPrice)}`;
+                        }
+                        unitSelect.append(`<option value="${u.unit_id}" data-factor="${u.conversion_factor}" data-name="${u.name}">${optText}</option>`);
+                    });
+
+                    // Select largest unit if available (standard PBF purchase), otherwise base unit
+                    const largest = sortedUnits[0];
+                    unitSelect.val(largest.unit_id);
+                    $(`#factor_${idx}`).val(largest.conversion_factor);
+
+                    if (prod.last_purchase_price > 0) {
+                        $(`#price_${idx}`).val(roundNumber(prod.last_purchase_price * largest.conversion_factor));
+                    } else {
+                        $(`#price_${idx}`).val('');
+                    }
+                } else {
+                    let optText = prod.unit_name;
+                    if (prod.last_purchase_price > 0) {
+                        optText += ` - Ref Beli: ${formatRupiah(prod.last_purchase_price)}`;
+                    }
+                    unitSelect.append(`<option value="${prod.unit_id}" data-factor="1">${optText}</option>`);
+                    $(`#factor_${idx}`).val(1);
+                    if (prod.last_purchase_price > 0) {
+                        $(`#price_${idx}`).val(prod.last_purchase_price);
+                    } else {
+                        $(`#price_${idx}`).val('');
+                    }
+                }
+            }
+            calculateRow(idx);
+        }
+
+        function onUnitChange(idx) {
+            const prodId = parseInt($(`#prod_${idx}`).val());
+            const prod = productsList.find(p => p.id === prodId);
+
+            const oldFactor = parseInt($(`#factor_${idx}`).val()) || 1;
+            const selectedOpt = $(`#unit_${idx} option:selected`);
+            const newFactor = parseInt(selectedOpt.data('factor')) || 1;
+
+            const currentPrice = parseFloat($(`#price_${idx}`).val()) || 0;
+
+            if (prod && prod.last_purchase_price > 0) {
+                const expectedOldPrice = roundNumber(prod.last_purchase_price * oldFactor);
+                // Jika harga saat ini sesuai dengan referensi harga satuan sebelumnya atau belum diisi (<= 0)
+                if (currentPrice <= 0 || Math.abs(currentPrice - expectedOldPrice) < 0.01) {
+                    $(`#price_${idx}`).val(roundNumber(prod.last_purchase_price * newFactor));
+                } else if (oldFactor > 0) {
+                    // Jika user pernah mengubah harga beli secara manual, sesuaikan secara proporsional ke satuan baru
+                    const basePrice = currentPrice / oldFactor;
+                    $(`#price_${idx}`).val(roundNumber(basePrice * newFactor));
+                }
+            } else if (currentPrice > 0 && oldFactor > 0) {
+                // Jika belum ada riwayat last_purchase_price tapi harga sudah diisi di baris faktur
+                const basePrice = currentPrice / oldFactor;
+                $(`#price_${idx}`).val(roundNumber(basePrice * newFactor));
+            }
+
+            $(`#factor_${idx}`).val(newFactor);
+            calculateRow(idx);
+        }
+
+        function roundNumber(num) {
+            return Math.round((num + Number.EPSILON) * 100) / 100;
+        }
+
+        function calculateRow(idx) {
+            const prodId = parseInt($(`#prod_${idx}`).val());
+            const prod = productsList.find(p => p.id === prodId);
+            const baseUnitShort = prod ? prod.base_unit_short : '';
+
+            const qty = parseInt($(`#qty_${idx}`).val()) || 0;
+            const factor = parseInt($(`#factor_${idx}`).val()) || 1;
+            const purchasePrice = parseFloat($(`#price_${idx}`).val()) || 0;
+            const discPercent = parseFloat($(`#disc_${idx}`).val()) || 0;
+            const taxPercent = parseFloat($(`#tax_${idx}`).val()) || 0;
+            const marginPercent = parseFloat($(`#margin_${idx}`).val()) || 0;
+
+            // Diskon per unit beli
+            const discAmount = (purchasePrice * discPercent) / 100;
+            const priceAfterDisc = Math.max(0, purchasePrice - discAmount);
+
+            // PPN per unit beli
+            const taxAmount = (priceAfterDisc * taxPercent) / 100;
+
+            // HPP Faktur per unit beli = (Harga Beli - Diskon) + PPN
+            const hpp = priceAfterDisc + taxAmount;
+
+            // Harga Jual Faktur = HPP * (1 + Margin / 100) dengan aturan pembulatan
+            const rawSellingPrice = hpp * (1 + (marginPercent / 100));
+            const sellingPrice = applyPriceRounding(rawSellingPrice);
+
+            // Subtotal = HPP * Qty
+            const subtotal = Math.round(hpp * qty);
+
+            // Hitung konversi ke satuan terkecil
+            const totalBaseQty = qty * factor;
+            const baseHpp = factor > 0 ? (hpp / factor) : hpp;
+
+            // Update konversi hints
+            if (factor > 1 && totalBaseQty > 0) {
+                $(`#konversi_hint_${idx}`).text(`= ${totalBaseQty} ${baseUnitShort}`).removeClass('d-none');
+                $(`#hpp_base_hint_${idx}`).text(`HPP: ${formatRupiah(baseHpp)}/${baseUnitShort}`).removeClass('d-none');
+                $(`#price_hint_${idx}`).text(`@ ${formatRupiah(purchasePrice / factor)}/${baseUnitShort}`);
+            } else {
+                $(`#konversi_hint_${idx}`).text('').addClass('d-none');
+                $(`#hpp_base_hint_${idx}`).text('').addClass('d-none');
+                $(`#price_hint_${idx}`).text(baseUnitShort && purchasePrice > 0 ? `Per ${baseUnitShort}` : '');
+            }
+
+            // Update hidden & display inputs
+            $(`#disc_amt_${idx}`).val(discAmount.toFixed(2));
+            $(`#tax_amt_${idx}`).val(taxAmount.toFixed(2));
+            $(`#hpp_${idx}`).val(hpp.toFixed(2));
+            $(`#hpp_display_${idx}`).val(formatRupiah(hpp));
+            $(`#sell_${idx}`).val(sellingPrice);
+            $(`#sell_display_${idx}`).val(formatRupiah(sellingPrice));
+            $(`#subtotal_${idx}`).val(subtotal);
+            $(`#subtotal_display_${idx}`).val(formatRupiah(subtotal));
+
+            calculateGrandTotal();
+        }
+
+        function calculateGrandTotal() {
+            let totalSubtotal = 0;
+
+            $('input[id^="subtotal_"]').each(function () {
+                if (!this.id.includes('display')) {
+                    totalSubtotal += parseFloat($(this).val()) || 0;
+                }
+            });
+
+            const invoiceDiscount = parseFloat($('#invoice_discount').val()) || 0;
+            const invoiceTaxPercent = parseFloat($('#invoice_tax_percent').val()) || 0;
+
+            const subtotalAfterDisc = Math.max(0, totalSubtotal - invoiceDiscount);
+            const invoiceTaxAmount = (subtotalAfterDisc * invoiceTaxPercent) / 100;
+            const grandTotal = Math.round(subtotalAfterDisc + invoiceTaxAmount);
+
+            $('#labelSubtotal').text(formatRupiah(totalSubtotal));
+            $('#labelGrandTotal').text(formatRupiah(grandTotal));
+        }
+
+        $(document).ready(function () {
+            // Add initial 2 rows
+            addRow();
+            addRow();
+        });
+    </script>
+@endpush
