@@ -53,6 +53,7 @@
                         <div>
                             <span class="badge badge-light border px-2 py-1">No. Struk: <b>{{ $receiptNumber }}</b></span>
                             <input type="hidden" name="receipt_number" value="{{ $receiptNumber }}">
+                            <input type="hidden" name="submission_token" value="{{ $submissionToken }}">
                         </div>
                     </div>
                     <div class="card-body p-3">
@@ -275,7 +276,7 @@
                     </div>
 
                     <div class="card-footer bg-light">
-                        <button type="submit" class="btn btn-emerald btn-lg btn-block font-weight-bold shadow">
+                        <button type="submit" id="posSubmitButton" class="btn btn-emerald btn-lg btn-block font-weight-bold shadow">
                             <i class="fas fa-check-circle mr-1"></i> Selesaikan Transaksi (Cetak Struk)
                         </button>
                     </div>
@@ -921,6 +922,15 @@
                     $('#paid_amount_display').focus();
                     return false;
                 }
+
+                // Cegah transaksi ganda akibat klik berulang / Enter berkali-kali
+                if ($(this).data('submitted')) {
+                    e.preventDefault();
+                    return false;
+                }
+                $(this).data('submitted', true);
+                $('#posSubmitButton').prop('disabled', true)
+                    .html('<i class="fas fa-spinner fa-spin mr-1"></i> Menyimpan Transaksi...');
             });
         });
     </script>

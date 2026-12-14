@@ -359,4 +359,43 @@ class StockOpnameTest extends TestCase
         $reportResponse->assertSee('BERITA ACARA HASIL STOK OPNAME');
         $reportResponse->assertSee('Vitamin C 500mg');
     }
+
+    public function test_sales_made_before_the_physical_count_are_not_deducted_again_on_adjustment(): void
+    {
+        $product = Product::create([
+            'code' => 'MED-COUNT-1',
+            'name' => 'Vitamin C 500mg',
+            'category_id' => $this->category->id,
+            'unit_id' => $this->unitTablet->id,
+            'last_hpp' => 1000,
+            'selling_price' => 1500,
+            'current_stock' => 100,
+        ]);
+        $batch = ProductBatch::create([
+            'product_id' => $product->id,
+            'batch_no' => 'BATCH-COUNT',
+            'stock' => 100,
+            'hpp' => 1000,
+            'expired_date' => Carbon::now()->addYear(),
+        ]);
+        $this->post(route('stock-opnames.store'), [
+            'opname_date' => Carbon::now()->toDateString(),
+            'product_ids' => [$product->id],
+        ]);
+        $opname = StockOpname::sole();
+        $item = $opname->items()->sole();
+        $batch->update(['stock' => 90]);
+        $product->syncStock();
+
+        $this->put(route('stock-opnames.update-items', $opname->id), [
+            'items' => [$item->id => ['physical_stock' => 88]],
+        ]);
+        $this->post(route('stock-opnames.adjust', $opname->id));
+
+        $item->refresh();
+        $this->assertSame(90, $item->system_stock);
+        $this->assertSame(-2, $item->difference_qty);
+        $this->assertSame(88, $product->refresh()->current_stock);
+        $this->assertSame(88, $batch->refresh()->stock);
+    }
 }

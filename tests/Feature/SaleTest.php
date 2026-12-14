@@ -656,4 +656,73 @@ class SaleTest extends TestCase
         $saleAu = Sale::where('receipt_number', 'TRX-TEST-AU-01')->first();
         $this->assertEquals('https://wa.me/61412345678', $saleAu->whatsapp_url);
     }
+
+    public function test_resubmitting_the_same_pos_form_records_the_sale_and_deducts_stock_only_once(): void
+    {
+        $kasir = User::create([
+            'name' => 'Kasir Klik Ganda',
+            'email' => 'klikganda@pos.com',
+            'role' => 'kasir',
+            'password' => bcrypt('password'),
+            'is_active' => true,
+        ]);
+        $this->actingAs($kasir);
+        $this->openShiftFor($kasir);
+        $unit = Unit::create(['name' => 'Tablet', 'short_name' => 'tab']);
+        $product = Product::create([
+            'code' => 'MED-DOUBLE-1',
+            'name' => 'Inflason',
+            'unit_id' => $unit->id,
+            'last_hpp' => 1000,
+            'selling_price' => 1500,
+            'current_stock' => 10,
+        ]);
+        ProductBatch::create([
+            'product_id' => $product->id,
+            'batch_no' => 'BATCH-DOUBLE',
+            'expired_date' => Carbon::now()->addYear(),
+            'stock' => 10,
+            'purchase_price' => 1000,
+            'hpp' => 1000,
+            'selling_price' => 1500,
+        ]);
+        $formData = [
+            'receipt_number' => 'TRX-DOUBLE-01',
+            'submission_token' => 'token-halaman-kasir-1',
+            'payment_method' => 'cash',
+            'paid_amount' => 5000,
+            'items' => [
+                ['product_id' => $product->id, 'qty' => 2, 'price' => 1500, 'discount_amount' => 0],
+            ],
+        ];
+        $firstResponse = $this->post(route('sales.store'), $formData);
+        $firstSale = Sale::sole();
+
+        $repeatedResponse = $this->post(route('sales.store'), $formData);
+
+        $firstResponse->assertRedirect(route('sales.show', $firstSale->id));
+        $repeatedResponse->assertRedirect(route('sales.show', $firstSale->id));
+        $this->assertSame(1, Sale::count());
+        $this->assertSame(8, $product->refresh()->current_stock);
+        $this->assertDatabaseCount('stock_movements', 1);
+    }
+
+    public function test_pos_page_issues_a_fresh_submission_token_on_each_visit(): void
+    {
+        $kasir = User::create([
+            'name' => 'Kasir Token',
+            'email' => 'token@pos.com',
+            'role' => 'kasir',
+            'password' => bcrypt('password'),
+            'is_active' => true,
+        ]);
+        $this->actingAs($kasir);
+        $this->openShiftFor($kasir);
+
+        $firstToken = $this->get(route('sales.create'))->viewData('submissionToken');
+        $secondToken = $this->get(route('sales.create'))->viewData('submissionToken');
+
+        $this->assertNotEmpty($firstToken);
+        $this->assertNotSame($firstToken, $secondToken);
+    }
 }

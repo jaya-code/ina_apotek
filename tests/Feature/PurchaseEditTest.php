@@ -354,4 +354,76 @@ class PurchaseEditTest extends TestCase
 
         $responseReduce->assertSessionHasErrors('items');
     }
+
+    public function test_adding_an_item_to_todays_invoice_settles_stock_sold_before_it_arrived(): void
+    {
+        $this->actingAs($this->manager);
+        $pbf = Pbf::create(['code' => 'PBF-NEG', 'name' => 'PBF Stok Minus']);
+        $unit = Unit::create(['name' => 'Sachet', 'short_name' => 'sct']);
+        $alreadyOnInvoice = Product::create(['code' => 'PROD-ON', 'name' => 'Antasida', 'unit_id' => $unit->id, 'current_stock' => 0]);
+        $soldBeforeArrival = Product::create(['code' => 'PROD-NEG', 'name' => 'Tolak Angin', 'unit_id' => $unit->id, 'current_stock' => -3]);
+        $sale = Sale::create([
+            'user_id' => $this->manager->id,
+            'receipt_number' => 'TRX-NEG-01',
+            'transaction_date' => Carbon::now(),
+            'total_amount' => 9000,
+            'total_hpp' => 6000,
+            'gross_profit' => 3000,
+            'payment_method' => 'cash',
+            'paid_amount' => 9000,
+        ]);
+        $unbatchedSaleItem = SaleItem::create([
+            'sale_id' => $sale->id,
+            'product_id' => $soldBeforeArrival->id,
+            'product_batch_id' => null,
+            'qty' => 3,
+            'conversion_factor' => 1,
+            'base_qty' => 3,
+            'price' => 3000,
+            'hpp' => 2000,
+            'subtotal' => 9000,
+            'subtotal_hpp' => 6000,
+            'subtotal_profit' => 3000,
+        ]);
+        $itemData = fn (Product $product, string $batchNo, int $qty, ?int $id = null): array => [
+            'id' => $id,
+            'product_id' => $product->id,
+            'unit_id' => $unit->id,
+            'conversion_factor' => 1,
+            'batch_no' => $batchNo,
+            'expired_date' => Carbon::today()->addYear()->format('Y-m-d'),
+            'qty' => $qty,
+            'purchase_price' => 2000,
+            'discount_percent' => 0,
+            'discount_amount' => 0,
+            'tax_percent' => 0,
+            'margin_percent' => 20,
+        ];
+        $header = [
+            'invoice_number' => 'INV-NEG-01',
+            'invoice_date' => Carbon::today()->format('Y-m-d'),
+            'pbf_id' => $pbf->id,
+            'is_consignment' => false,
+            'due_date' => Carbon::today()->addDays(30)->format('Y-m-d'),
+            'payment_status' => 'unpaid',
+            'discount_amount' => 0,
+            'tax_percent' => 0,
+        ];
+        $purchase = app(PurchaseService::class)->createPurchase($header, [$itemData($alreadyOnInvoice, 'BATCH-ON', 5)]);
+        $existingItemId = $purchase->items()->sole()->id;
+
+        $response = $this->put(route('purchases.update', $purchase->id), $header + [
+            'items' => [
+                $itemData($alreadyOnInvoice, 'BATCH-ON', 5, $existingItemId),
+                $itemData($soldBeforeArrival, 'BATCH-NEG', 10),
+            ],
+        ]);
+
+        $response->assertRedirect(route('purchases.show', $purchase->id));
+        $newBatch = ProductBatch::where('batch_no', 'BATCH-NEG')->firstOrFail();
+        $this->assertSame(7, $newBatch->stock);
+        $this->assertSame(7, $soldBeforeArrival->refresh()->current_stock);
+        $this->assertSame($newBatch->id, $unbatchedSaleItem->refresh()->product_batch_id);
+        $this->assertSame(5, $alreadyOnInvoice->refresh()->current_stock);
+    }
 }

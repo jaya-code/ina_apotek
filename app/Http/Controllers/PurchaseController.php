@@ -187,7 +187,7 @@ class PurchaseController extends Controller
 
     public function destroy(Purchase $purchase): RedirectResponse
     {
-        $purchase->delete();
+        $this->purchaseService->deletePurchase($purchase);
 
         return redirect()->route('purchases.index')->with('success', 'Faktur pembelian berhasil dihapus.');
     }

@@ -15,6 +15,7 @@ class Sale extends Model
         'user_id',
         'shift_id',
         'receipt_number',
+        'submission_token',
         'transaction_date',
         'customer_name',
         'customer_phone',

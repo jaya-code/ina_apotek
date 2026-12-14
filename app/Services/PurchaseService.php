@@ -216,30 +216,7 @@ class PurchaseService
                     }
 
                     // Jika stok sebelumnya minus (terjual sebelum faktur masuk), potong batch baru sesuai hutang stok
-                    if ($product->current_stock < 0) {
-                        $deficit = abs($product->current_stock);
-                        $offset = min($productBatch->stock, $deficit);
-                        $productBatch->stock -= $offset;
-                        $productBatch->save();
-
-                        // Hubungkan item penjualan yang sebelumnya belum memiliki batch ke batch yang baru masuk ini
-                        $unassignedSaleItems = SaleItem::where('product_id', $product->id)
-                            ->whereNull('product_batch_id')
-                            ->orderBy('created_at', 'asc')
-                            ->get();
-
-                        $remainingOffset = $offset;
-                        foreach ($unassignedSaleItems as $si) {
-                            if ($remainingOffset <= 0) {
-                                break;
-                            }
-                            $si->update(['product_batch_id' => $productBatch->id]);
-                            $remainingOffset -= $si->base_qty;
-                        }
-
-                        $product->current_stock += $offset;
-                        $product->save();
-                    }
+                    $this->settleNegativeStock($product, $productBatch);
 
                     $product->syncStock();
 
@@ -269,6 +246,83 @@ class PurchaseService
             ]);
 
             return $purchase->fresh(['pbf', 'items.product', 'items.unit']);
+        });
+    }
+
+    /**
+     * Offset a product's negative stock (sold before the invoice arrived) against an incoming batch,
+     * and link the sale items that had no batch to that batch.
+     */
+    protected function settleNegativeStock(Product $product, ProductBatch $batch): void
+    {
+        if ($product->current_stock >= 0 || $batch->stock <= 0) {
+            return;
+        }
+
+        $offset = min($batch->stock, abs($product->current_stock));
+        $batch->stock -= $offset;
+        $batch->save();
+
+        $unassignedSaleItems = SaleItem::where('product_id', $product->id)
+            ->whereNull('product_batch_id')
+            ->orderBy('created_at', 'asc')
+            ->get();
+
+        $remainingOffset = $offset;
+        foreach ($unassignedSaleItems as $saleItem) {
+            if ($remainingOffset <= 0) {
+                break;
+            }
+            $saleItem->update(['product_batch_id' => $batch->id]);
+            $remainingOffset -= $saleItem->base_qty;
+        }
+
+        $product->current_stock += $offset;
+        $product->save();
+    }
+
+    /**
+     * Delete a purchase invoice and take its received stock back out of the batches.
+     *
+     * Refused when any item of the invoice has already been sold, because that stock
+     * can no longer be returned to the supplier.
+     */
+    public function deletePurchase(Purchase $purchase): void
+    {
+        DB::transaction(function () use ($purchase) {
+            $purchase->load(['items.product', 'items.productBatch']);
+
+            foreach ($purchase->items as $item) {
+                if ($item->base_qty_sold > 0) {
+                    throw ValidationException::withMessages([
+                        'purchase' => ["Faktur {$purchase->invoice_number} tidak dapat dihapus karena obat '{$item->product?->name}' sudah terjual sebanyak {$item->qty_sold} unit di kasir."],
+                    ]);
+                }
+            }
+
+            $affectedProductIds = collect();
+
+            foreach ($purchase->items as $item) {
+                $affectedProductIds->push($item->product_id);
+
+                $batch = $item->productBatch ? ProductBatch::lockForUpdate()->find($item->product_batch_id) : null;
+                if (! $batch) {
+                    continue;
+                }
+
+                $batch->stock = max(0, $batch->stock - $item->effective_base_qty);
+                if ($batch->stock === 0 && SaleItem::where('product_batch_id', $batch->id)->doesntExist()) {
+                    $batch->delete();
+                } else {
+                    $batch->save();
+                }
+            }
+
+            $purchase->delete();
+
+            foreach ($affectedProductIds->unique() as $productId) {
+                Product::find($productId)?->syncStock();
+            }
         });
     }
 
@@ -516,12 +570,25 @@ class PurchaseService
                 }
             }
 
-            // Sync all affected products' stock
+            // Lunasi stok minus dengan batch faktur ini, lalu sinkronkan stok produk.
+            // Tanpa ini syncStock() menimpa stok minus dengan total batch sehingga obat yang
+            // terjual sebelum faktur masuk ikut terhitung lagi sebagai stok.
             foreach ($affectedProductIds->unique() as $pId) {
                 $p = Product::find($pId);
-                if ($p) {
-                    $p->syncStock();
+                if (! $p) {
+                    continue;
                 }
+
+                $invoiceBatchIds = PurchaseItem::where('purchase_id', $purchase->id)
+                    ->where('product_id', $pId)
+                    ->pluck('product_batch_id')
+                    ->filter();
+
+                foreach (ProductBatch::whereIn('id', $invoiceBatchIds)->where('stock', '>', 0)->orderBy('expired_date')->get() as $invoiceBatch) {
+                    $this->settleNegativeStock($p, $invoiceBatch);
+                }
+
+                $p->syncStock();
             }
 
             // Calculate overall invoice taxes and grand total

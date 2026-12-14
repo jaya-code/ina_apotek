@@ -95,10 +95,19 @@ class StockOpnameService
                 }
 
                 $physicalStock = max(0, (int) ($data['physical_stock'] ?? 0));
+
+                // Saat hasil hitung fisik baru diinput, ambil ulang stok sistem saat ini.
+                // Penjualan yang terjadi sejak sesi dibuat tidak boleh dihitung sebagai selisih,
+                // karena barangnya memang sudah keluar sebelum dihitung.
+                if ($physicalStock !== (int) $item->physical_stock) {
+                    $item->system_stock = (int) Product::whereKey($item->product_id)->value('current_stock');
+                }
+
                 $differenceQty = $physicalStock - $item->system_stock;
                 $differenceVal = round($differenceQty * $item->hpp, 2);
 
                 $item->update([
+                    'system_stock' => $item->system_stock,
                     'physical_stock' => $physicalStock,
                     'difference_qty' => $differenceQty,
                     'difference_value' => $differenceVal,

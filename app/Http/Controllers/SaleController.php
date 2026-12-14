@@ -7,11 +7,14 @@ use App\Models\ProductBatch;
 use App\Models\ProductUnit;
 use App\Models\Sale;
 use App\Models\SaleItem;
+use App\Models\Shift;
 use App\Services\StockMovementService;
 use Carbon\Carbon;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
@@ -76,8 +79,9 @@ class SaleController extends Controller
 
         $activeShift = auth()->user()?->activeShift();
         $receiptNumber = Sale::generateReceiptNumber();
+        $submissionToken = (string) Str::uuid();
 
-        return view('sales.create', compact('products', 'receiptNumber', 'activeShift'));
+        return view('sales.create', compact('products', 'receiptNumber', 'submissionToken', 'activeShift'));
     }
 
     public function store(Request $request): RedirectResponse
@@ -96,6 +100,7 @@ class SaleController extends Controller
 
         $validated = $request->validate([
             'receipt_number' => ['nullable', 'string'],
+            'submission_token' => ['nullable', 'string', 'max:64'],
             'customer_name' => ['nullable', 'string', 'max:100'],
             'customer_phone' => ['nullable', 'string', 'max:30'],
             'phone_country_code' => ['nullable', 'string', 'max:10'],
@@ -121,7 +126,42 @@ class SaleController extends Controller
             ]);
         }
 
-        $sale = DB::transaction(function () use ($validated, $activeShift) {
+        $submissionToken = $validated['submission_token'] ?? null;
+        if ($submissionToken && ($existingSale = Sale::where('submission_token', $submissionToken)->first())) {
+            return $this->redirectToAlreadySavedSale($existingSale);
+        }
+
+        try {
+            $sale = $this->storeSale($validated, $activeShift, $submissionToken);
+        } catch (UniqueConstraintViolationException $exception) {
+            $existingSale = $submissionToken ? Sale::where('submission_token', $submissionToken)->first() : null;
+            if (! $existingSale) {
+                throw $exception;
+            }
+
+            return $this->redirectToAlreadySavedSale($existingSale);
+        }
+
+        return redirect()->route('sales.show', $sale->id)->with('success', 'Transaksi penjualan berhasil disimpan.');
+    }
+
+    /**
+     * Redirect a repeated submission of the same POS form to the sale it already created.
+     */
+    private function redirectToAlreadySavedSale(Sale $sale): RedirectResponse
+    {
+        return redirect()->route('sales.show', $sale->id)
+            ->with('success', "Transaksi ini sudah tersimpan sebelumnya dengan nomor struk {$sale->receipt_number}. Tidak dicatat ulang.");
+    }
+
+    /**
+     * Persist the sale, deducting batch stock FEFO inside a single locked transaction.
+     *
+     * @param  array<string, mixed>  $validated
+     */
+    private function storeSale(array $validated, Shift $activeShift, ?string $submissionToken): Sale
+    {
+        return DB::transaction(function () use ($validated, $activeShift, $submissionToken) {
             // Guarantee unique receipt number
             $receiptNumber = $validated['receipt_number'] ?? null;
             if (empty($receiptNumber) || Sale::where('receipt_number', $receiptNumber)->exists()) {
@@ -132,7 +172,7 @@ class SaleController extends Controller
             $itemsToCreate = [];
 
             foreach ($validated['items'] as $itemData) {
-                $product = Product::findOrFail($itemData['product_id']);
+                $product = Product::lockForUpdate()->findOrFail($itemData['product_id']);
                 $qtySold = (int) $itemData['qty'];
                 $unitId = $itemData['unit_id'] ?? null;
                 $conversionFactor = (int) ($itemData['conversion_factor'] ?? 0);
@@ -158,6 +198,7 @@ class SaleController extends Controller
                 $batches = ProductBatch::where('product_id', $product->id)
                     ->where('stock', '>', 0)
                     ->orderBy('expired_date', 'asc')
+                    ->lockForUpdate()
                     ->get();
 
                 $remainingBaseQty = $totalBaseQtyNeeded;
@@ -290,6 +331,7 @@ class SaleController extends Controller
                 'user_id' => auth()->id(),
                 'shift_id' => $activeShift?->id,
                 'receipt_number' => $receiptNumber,
+                'submission_token' => $submissionToken,
                 'transaction_date' => Carbon::now(),
                 'customer_name' => $validated['customer_name'] ?? 'Umum',
                 'customer_phone' => $formattedPhone,
@@ -328,8 +370,6 @@ class SaleController extends Controller
 
             return $sale;
         });
-
-        return redirect()->route('sales.show', $sale->id)->with('success', 'Transaksi penjualan berhasil disimpan.');
     }
 
     public function show(Sale $sale): View
